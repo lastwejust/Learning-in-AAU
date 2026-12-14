@@ -26,6 +26,12 @@ COPY_RE = re.compile(r"[\s_-]*副本\s*$")                  # 结尾 - 副本
 SCHOOL_RE = re.compile(r"安徽农业大学|AAU")
 SEMESTER_RE = re.compile(r"^\d{4}-\d{4}-\d")              # 2023-2024-1
 YEAR_RE = re.compile(r"^\d{4}年")                         # 2022年
+UNKNOWN_TERM = "年份不详"                                  # 学年学期段的兜底填法
+ROMAN_RE = re.compile(r"[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩⅪⅫ]")     # 全角罗马数字 → 应换 ASCII
+SETNUM_RE = re.compile(r"(试卷|试题|模拟卷|练习题)\d")      # 试卷1 → 应为 试卷_套1
+ROMAN_MAP = {"Ⅰ": "I", "Ⅱ": "II", "Ⅲ": "III", "Ⅳ": "IV", "Ⅴ": "V",
+             "Ⅵ": "VI", "Ⅶ": "VII", "Ⅷ": "VIII", "Ⅸ": "IX", "Ⅹ": "X",
+             "Ⅺ": "XI", "Ⅻ": "XII"}
 
 
 def suggest_name(basename):
@@ -33,6 +39,8 @@ def suggest_name(basename):
     stem, ext = os.path.splitext(basename)
     s = stem.replace(" ", "_")
     s = SCHOOL_RE.sub("", s)  # 校名无论在开头还是中间都去掉
+    for k, v in ROMAN_MAP.items():
+        s = s.replace(k, v)
     s = s.replace("《", "").replace("》", "")
     s = RESIDUE_RE.sub("", s)
     s = COPY_RE.sub("", s)
@@ -58,10 +66,14 @@ def check(basename):
         errors.append("文件名带 `(1)` / `- 副本` 下载残留后缀；两套不同的卷请按 `_套1`/`_套2` 编号")
     if SCHOOL_RE.search(basename):
         errors.append("文件名含校名：课程目录已限定学校，校名是冗余信息")
+    if ROMAN_RE.search(basename):
+        errors.append("罗马数字请统一用 ASCII 字母（如 `II` 而非 `Ⅱ`）")
     if "《" in basename or "》" in basename:
         warnings.append("书名号《》建议去掉，课程名直接写在学期后面")
-    if "试卷" in basename and not (SEMESTER_RE.match(stem) or YEAR_RE.match(stem)):
-        warnings.append("试卷类文件建议以 `学年学期_` 或 `年份_` 开头；实在不明写 `_年份不详`，不要编造")
+    if SETNUM_RE.search(stem):
+        warnings.append("多套资料请用 `_套N` 编号（如 `试卷_套2`），不要直接连数字")
+    if not (SEMESTER_RE.match(stem) or YEAR_RE.match(stem) or stem.startswith(UNKNOWN_TERM)):
+        warnings.append(f"文件名缺「学年学期」段：未知时以 `{UNKNOWN_TERM}_` 开头补齐结构，尽量不缺段")
     return errors, warnings
 
 
