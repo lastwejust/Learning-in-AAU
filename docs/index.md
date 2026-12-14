@@ -162,7 +162,7 @@
 | :--- | :--- |
 | 只传一两份资料 | [投稿方式](03-参与共建.md#submit)，不用会 Git，不用加权限 |
 | 想长期维护 | [共创者（欢迎自荐）](03-参与共建.md#cobuild) |
-| 不会 GitHub | 发邮件到 [zhang.x.w@ahau.edu.cn](mailto:zhang.x.w@ahau.edu.cn)，我来代传 |
+| 不会 GitHub | 发邮件到 [zhang.x.w@stu.ahau.edu.cn](mailto:zhang.x.w@stu.ahau.edu.cn)，我来代传 |
 | 发现问题 | 到 [Issues](https://github.com/lastwejust/Learning-in-AAU/issues) 说一声 |
 
 ---
