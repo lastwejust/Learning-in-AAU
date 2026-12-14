@@ -1,0 +1,40 @@
+name: 文件名检查
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 列出本 PR 新增 / 改名的文件
+        run: |
+          git diff --name-status --diff-filter=AR "origin/${{ github.base_ref }}...HEAD" > changed.txt
+
+      - name: 检查命名
+        run: |
+          set -o pipefail
+          python scripts/lint_filenames.py < changed.txt | tee lint_report.txt
+
+      - name: 不合规时在 PR 里评论
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          gh pr comment "$PR_NUMBER" --body-file lint_report.txt
