@@ -24,7 +24,8 @@ jobs:
 
       - name: 列出本 PR 新增 / 改名的文件
         run: |
-          git diff --name-status --diff-filter=AR "origin/${{ github.base_ref }}...HEAD" > changed.txt
+          # core.quotePath=false：让 git 原样输出中文路径（默认会转义成 "00-\345\205\254…" 的形式）
+          git -c core.quotePath=false diff --name-status --diff-filter=AR "origin/${{ github.base_ref }}...HEAD" > changed.txt
 
       - name: 检查命名
         run: |
