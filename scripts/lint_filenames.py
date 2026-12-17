@@ -3,7 +3,8 @@
 检查新增资料文件的命名是否符合 docs/02 的规范。
 
 用法（CI 里在仓库根目录执行）：
-    git diff --name-status --diff-filter=AR base...head | python scripts/lint_filenames.py
+    git -c core.quotePath=false diff --name-status --diff-filter=AR base...head | python scripts/lint_filenames.py
+（不加 -c core.quotePath=false 也行，脚本会自动还原 git 对中文路径的转义。）
 也可以直接传文件路径：
     python scripts/lint_filenames.py "00-公共与平台课/大学物理/xxx.pdf"
 
@@ -11,6 +12,7 @@
 报告打印到 stdout，CI 拿它去评论 PR。
 只检查错误级别的问题；警告级别只提示，不影响退出码。
 """
+import codecs
 import os
 import re
 import sys
@@ -77,6 +79,17 @@ def check(basename):
     return errors, warnings
 
 
+def unquote(path):
+    """还原 git 对非 ASCII 路径的转义。core.quotePath 默认开启时，中文路径会被输出成
+    "00-\\345\\205\\254…" 这种带引号的八进制形式，不还原的话会被下面的目录过滤全部跳过。"""
+    if len(path) >= 2 and path[0] == '"' and path[-1] == '"':
+        try:
+            return codecs.decode(path[1:-1], "unicode_escape").encode("latin-1").decode("utf-8")
+        except (UnicodeDecodeError, UnicodeEncodeError):
+            pass
+    return path
+
+
 def main():
     # Windows 控制台默认 GBK，显式按 UTF-8 收发，和 CI（ubuntu）行为一致
     if hasattr(sys.stdout, "reconfigure"):
@@ -86,19 +99,22 @@ def main():
 
     if sys.stdin and not sys.stdin.isatty():
         raw = sys.stdin.read()
-        paths = [line.split("\t")[-1] for line in raw.splitlines() if line.strip()]
+        paths = [unquote(line.split("\t")[-1]) for line in raw.splitlines() if line.strip()]
     else:
         paths = sys.argv[1:]
     if not paths:
         print("没有待检查的文件，跳过。")
         return
 
-    report, failed = [], False
+    report, failed, checked = [], False, 0
     for p in sorted(set(paths)):
         top = p.split("/")[0]
         if "/" not in p or not CATEGORY_RE.match(top):
             continue  # 只查资料目录里的文件
+        if os.path.basename(p).lower() in SKIP_BASENAMES:
+            continue  # README 不受命名规则约束，也不计入检查数
         errors, warnings = check(os.path.basename(p))
+        checked += 1
         if not errors and not warnings:
             continue
         if errors:
@@ -110,11 +126,14 @@ def main():
         lines.append(f"  - 建议名：`{suggestion}`（仅供参考，卷别、学期等语义信息需人工确认）")
         report.append("\n".join(lines))
 
+    if not checked:
+        print("新增 / 改名的文件里没有需要检查命名的内容（文档、脚本和 README 不在检查范围内）。")
+        return
     if not report:
-        print("✅ 新增文件命名全部合规。")
+        print(f"✅ 新增文件命名全部合规（已检查 {checked} 个文件）。")
         return
     n_err = sum(1 for r in report if r.startswith("- ❌"))
-    print(f"发现 {n_err} 个文件不合规、{len(report) - n_err} 个文件有改进建议：\n")
+    print(f"发现 {n_err} 个文件不合规、{len(report) - n_err} 个文件有改进建议（共检查 {checked} 个文件）：\n")
     print("\n".join(report))
     if failed:
         sys.exit(1)
