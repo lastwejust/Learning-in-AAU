@@ -3,6 +3,8 @@ name: 文件名检查
 on:
   pull_request:
     branches: [main]
+  push:
+    branches: [main] # 直接推送 main 也检查，但只提醒、不拦截（见“检查命名”一步）
 
 permissions:
   contents: read
@@ -22,18 +24,35 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: 列出本 PR 新增 / 改名的文件
+      - name: 列出本次新增 / 改名的文件
         run: |
+          # PR：和目标分支比。直接推送 main：和推送前的提交比；
+          # before 因新建分支或强推而不可用时，退回到上一个提交。
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            BASE="origin/${{ github.base_ref }}"
+          else
+            BASE="${{ github.event.before }}"
+            if [ -z "$BASE" ] || ! git merge-base --is-ancestor "$BASE" HEAD 2>/dev/null; then
+              BASE=$(git rev-parse -q --verify HEAD~1 2>/dev/null || echo "")
+            fi
+          fi
           # core.quotePath=false：让 git 原样输出中文路径（默认会转义成 "00-\345\205\254…" 的形式）
-          git -c core.quotePath=false diff --name-status --diff-filter=AR "origin/${{ github.base_ref }}...HEAD" > changed.txt
+          if [ -n "$BASE" ]; then
+            git -c core.quotePath=false diff --name-status --diff-filter=AR "$BASE...HEAD" > changed.txt
+          else
+            : > changed.txt
+          fi
 
       - name: 检查命名
         run: |
           set -o pipefail
-          python scripts/lint_filenames.py < changed.txt | tee lint_report.txt
+          # 直接推送 main：加 --warn，有问题也退出 0，只输出警告标注和步骤摘要
+          MODE=""
+          if [ "${{ github.event_name }}" != "pull_request" ]; then MODE="--warn"; fi
+          python scripts/lint_filenames.py $MODE < changed.txt | tee lint_report.txt
 
       - name: 不合规时在 PR 里评论
-        if: failure()
+        if: failure() && github.event_name == 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}

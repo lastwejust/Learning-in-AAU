@@ -4,11 +4,13 @@
 
 用法（CI 里在仓库根目录执行）：
     git -c core.quotePath=false diff --name-status --diff-filter=AR base...head | python scripts/lint_filenames.py
+直接推送 main 时只提醒、不拦截（退出码始终为 0，另外输出 GitHub 警告标注并写入步骤摘要）：
+    git ... diff ... | python scripts/lint_filenames.py --warn
 （不加 -c core.quotePath=false 也行，脚本会自动还原 git 对中文路径的转义。）
 也可以直接传文件路径：
     python scripts/lint_filenames.py "00-公共与平台课/大学物理/xxx.pdf"
 
-退出码：0 = 全部合规（或没有待查文件）；1 = 有不合规项。
+退出码：0 = 全部合规（或没有待查文件，或 --warn 模式）；1 = 有不合规项。
 报告打印到 stdout，CI 拿它去评论 PR。
 只检查错误级别的问题；警告级别只提示，不影响退出码。
 """
@@ -36,8 +38,15 @@ ROMAN_MAP = {"Ⅰ": "I", "Ⅱ": "II", "Ⅲ": "III", "Ⅳ": "IV", "Ⅴ": "V",
              "Ⅺ": "XI", "Ⅻ": "XII"}
 
 
+def strip_double_ext(name):
+    """去掉重复的扩展名：xxx.pdf.pdf → xxx.pdf（只去一层）。"""
+    stem, ext = os.path.splitext(name)
+    return stem if ext and stem.lower().endswith(ext.lower()) else name
+
+
 def suggest_name(basename):
     """按规范机械修正出一个建议名（仅供参考，语义信息如卷别需人工补）。"""
+    basename = strip_double_ext(basename)
     stem, ext = os.path.splitext(basename)
     s = stem.replace(" ", "_")
     s = SCHOOL_RE.sub("", s)  # 校名无论在开头还是中间都去掉
@@ -79,6 +88,21 @@ def check(basename):
     return errors, warnings
 
 
+def check_path(path):
+    """路径层面的检查（光看文件名看不出来的）。返回 (errors, 修正后的目录列表, 修正后的文件名)。"""
+    errors, parts = [], path.split("/")
+    dirs, name = parts[:-1], strip_double_ext(parts[-1])
+    for a, b in zip(dirs, dirs[1:]):
+        if a.casefold() == b.casefold():
+            errors.append(f"同名文件夹嵌套（`{a}/{b}/`）：多套了一层同名文件夹，请去掉一层")
+            dirs = [p for k, p in enumerate(dirs) if k == 0 or p.casefold() != dirs[k - 1].casefold()]
+            break
+    stem, ext = os.path.splitext(parts[-1])
+    if ext and stem.lower().endswith(ext.lower()):
+        errors.append(f"扩展名重复（`{ext}{ext}`）：上传时多带了一层 `{ext}`，应为 `{name}`")
+    return errors, dirs, name
+
+
 def unquote(path):
     """还原 git 对非 ASCII 路径的转义。core.quotePath 默认开启时，中文路径会被输出成
     "00-\\345\\205\\254…" 这种带引号的八进制形式，不还原的话会被下面的目录过滤全部跳过。"""
@@ -90,6 +114,12 @@ def unquote(path):
     return path
 
 
+def annotate(path, messages):
+    """输出一条 GitHub 警告标注，显示在 Actions 运行页和提交的 Checks 里。"""
+    text = "；".join(messages).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+    print(f"::warning file={path},title=文件命名检查::{text}")
+
+
 def main():
     # Windows 控制台默认 GBK，显式按 UTF-8 收发，和 CI（ubuntu）行为一致
     if hasattr(sys.stdout, "reconfigure"):
@@ -97,33 +127,43 @@ def main():
     if sys.stdin and hasattr(sys.stdin, "reconfigure"):
         sys.stdin.reconfigure(encoding="utf-8", errors="replace")
 
+    args = sys.argv[1:]
+    warn_only = "--warn" in args  # 直接推送 main：有问题也退出 0，只提醒
     if sys.stdin and not sys.stdin.isatty():
         raw = sys.stdin.read()
         paths = [unquote(line.split("\t")[-1]) for line in raw.splitlines() if line.strip()]
     else:
-        paths = sys.argv[1:]
+        paths = [a for a in args if not a.startswith("--")]
     if not paths:
         print("没有待检查的文件，跳过。")
         return
 
-    report, failed, checked = [], False, 0
+    report, problems, failed, checked = [], [], False, 0
     for p in sorted(set(paths)):
         top = p.split("/")[0]
         if "/" not in p or not CATEGORY_RE.match(top):
             continue  # 只查资料目录里的文件
-        if os.path.basename(p).lower() in SKIP_BASENAMES:
+        name = os.path.basename(p)
+        if name.lower() in SKIP_BASENAMES:
             continue  # README 不受命名规则约束，也不计入检查数
-        errors, warnings = check(os.path.basename(p))
+        errors, warnings = check(name)
+        path_errors, fixed_dirs, fixed_name = check_path(p)
+        errors = path_errors + errors
         checked += 1
         if not errors and not warnings:
             continue
         if errors:
             failed = True
-        suggestion = suggest_name(os.path.basename(p))
+            problems.append((p, errors))
+        fixed_name = strip_double_ext(suggest_name(name))
+        if fixed_dirs != p.split("/")[:-1]:  # 目录本身要调整时，给完整路径方便照着改
+            label, suggestion = "建议路径", "/".join(fixed_dirs + [fixed_name])
+        else:
+            label, suggestion = "建议名", fixed_name
         lines = [f"- {'❌' if errors else '⚠️'} `{p}`"]
         lines += [f"  - {m}" for m in errors]
         lines += [f"  - {m}" for m in warnings]
-        lines.append(f"  - 建议名：`{suggestion}`（仅供参考，卷别、学期等语义信息需人工确认）")
+        lines.append(f"  - {label}：`{suggestion}`（仅供参考，卷别、学期等语义信息需人工确认）")
         report.append("\n".join(lines))
 
     if not checked:
@@ -135,8 +175,16 @@ def main():
     n_err = sum(1 for r in report if r.startswith("- ❌"))
     print(f"发现 {n_err} 个文件不合规、{len(report) - n_err} 个文件有改进建议（共检查 {checked} 个文件）：\n")
     print("\n".join(report))
-    if failed:
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a", encoding="utf-8") as f:  # 运行页的步骤摘要里也放一份
+            f.write("### 文件命名检查\n\n```\n" + "\n".join(report) + "\n```\n\n")
+    if failed and not warn_only:
         sys.exit(1)
+    if failed:
+        print("\n⚠️ 这是直接推送到 main 的提交：命名问题不拦截，但请按上面的提示修正。")
+        for p, msgs in problems:
+            annotate(p, msgs)
 
 
 if __name__ == "__main__":
